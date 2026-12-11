@@ -334,6 +334,63 @@ async function speak(page, steps) {
     await p2.waitForSelector('.voice-banner');
     ok((await p2.textContent('.choice[aria-pressed="true"]')).includes('בריאות'), 'גם טקסט מוקלד מקבל הצעת נושא');
     ok((await p2.inputValue('#f-due')) === '2026-12-04', 'וגם תאריך (מחר)');
+
+    console.log('תזכורת עם תאריך ושעה');
+    ok(await p2.isVisible('#f-remind'), 'שדה תזכורת (תאריך ושעה) בטופס');
+    ok((await p2.getAttribute('#f-remind', 'type')) === 'datetime-local', 'השדה הוא בורר תאריך ושעה');
+    ok((await p2.inputValue('#f-remind')) === '', 'בלי שעה במשפט אין תזכורת');
+    await p2.click('.chip:has-text("מחר ב־9:00")');
+    ok((await p2.inputValue('#f-remind')) === '2026-12-04T09:00', 'קיצור: מחר ב־9:00');
+    await p2.click('.chip:has-text("בתאריך היעד ב־9:00")');
+    ok((await p2.inputValue('#f-remind')) === '2026-12-04T09:00', 'קיצור: בתאריך היעד ב־9:00');
+    await p2.fill('#f-remind', '2026-12-05T17:45');
+    ok((await p2.textContent('#remind-hint')).includes('17:45'), 'הזנה ידנית של תאריך ושעה');
+    await p2.click('#save-btn');
+    await p2.waitForSelector('#open-list .item');
+    ok((await p2.textContent('#open-list .item .tag.remind')).includes('17:45'), 'התזכורת מוצגת בשורת הפריט');
+    await p2.screenshot({ path: path.join(SHOTS, '11-reminder-row.png') });
+
+    // שעה שנאמרה או הוקלדה הופכת לתזכורת
+    await p2.click('#mic-btn');
+    await p2.fill('#capture-text', 'להתקשר לקלינאית ביום שלישי בשעה 16:30');
+    await p2.click('#capture-continue');
+    await p2.waitForSelector('.voice-banner');
+    ok((await p2.inputValue('#f-remind')) === '2026-12-08T16:30', 'תזכורת מתוך "ביום שלישי בשעה 16:30"');
+    ok((await p2.inputValue('#f-title')) === 'להתקשר לקלינאית', 'הכותרת בלי התאריך והשעה');
+    ok((await p2.textContent('#remind-hint')).includes('זוהה מתוך "בשעה 16:30"'), 'מוצג מאיפה זוהתה השעה');
+    await p2.evaluate(() => document.querySelector('label[for="f-due"]').scrollIntoView());
+    await p2.screenshot({ path: path.join(SHOTS, '12-reminder-form.png') });
+    await p2.click('#save-btn');
+    await p2.waitForSelector('#open-list .item');
+
+    // תזכורת שהגיע זמנה (עכשיו 10:00, התזכורת ל־09:30)
+    await p2.click('[data-nav="new"]');
+    await p2.waitForSelector('#f-title');
+    await p2.click('.choice:has-text("בית ספר")');
+    await p2.fill('#f-title', 'להחזיר טופס חתום');
+    await p2.fill('#f-remind', '2026-12-03T09:30');
+    await p2.click('#save-btn');
+    await p2.waitForSelector('#open-list .item.ringing');
+    const top = p2.locator('#open-list .item').first();
+    ok((await top.textContent()).includes('להחזיר טופס חתום'), 'תזכורת שהגיע זמנה עולה לראש הרשימה');
+    ok((await top.textContent()).includes('תזכורת: היום 09:30'), 'ומסומנת כתזכורת');
+    ok((await p2.textContent('#review-badge')) === '1', 'ונספרת בתג הסקירה');
+    await p2.screenshot({ path: path.join(SHOTS, '13-reminder-due.png') });
+    await p2.click('[data-nav="review"]');
+    await p2.waitForSelector('#reminder-list .item');
+    ok((await p2.locator('#reminder-list .item').count()) === 1, 'מופיעה גם בסקירה השבועית');
+    await p2.click('#reminder-list .mini-btn:text-is("מחר")');
+    await p2.waitForSelector('#reminder-list', { state: 'detached' });
+    ok(true, 'דחייה למחר מזיזה את התזכורת');
+    // למחרת ב־09:31 התזכורת חוזרת, גם אחרי סגירה ופתיחה של האפליקציה
+    await p2.clock.setFixedTime(new Date('2026-12-04T09:31:00+02:00'));
+    await p2.goto(base);
+    await p2.reload();
+    await p2.waitForSelector('#open-list .item.ringing');
+    ok((await p2.locator('#open-list .item.ringing').first().textContent()).includes('תזכורת: היום 09:30'), 'למחרת התזכורת מופיעה שוב');
+    await p2.click('#open-list .item.ringing .mini-btn:has-text("ראיתי")');
+    await p2.waitForFunction(() => ![...document.querySelectorAll('#open-list .item.ringing')].some((el) => el.textContent.includes('להחזיר טופס חתום')));
+    ok(true, '"ראיתי" מסיר את התזכורת');
     await ctx2.close();
 
     console.log(`\nכל ${passed} הבדיקות עברו. צילומי מסך: ${SHOTS}`);

@@ -1,7 +1,7 @@
 // ניתוח משפט בעברית שנאמר או הוקלד: הצעת נושא, חילוץ תאריך יעד,
 // "הצעד הבא" ופרטי איש קשר. הכול רץ במכשיר, בלי שום שירות חיצוני.
 
-import { toISO, startOfDay, addDays } from './dates.js';
+import { toISO, fromISO, startOfDay, addDays, toRemind } from './dates.js';
 
 const HEB = 'א-ת';
 const B = `(^|[^${HEB}\\d])`; // גבול תחילת מילה (נלכד כקבוצה 1)
@@ -245,6 +245,57 @@ export function extractDate(rawText, now = new Date()) {
   return null;
 }
 
+// ---------- שעה (לתזכורת) ----------
+const DAYPART = 'בבוקר|בצהריים|אחר הצהריים|אחרי הצהריים|אחה"צ|בערב|בלילה';
+
+// בלי ציון חלק היום, שעות 1–6 מתפרשות כאחר הצהריים ("בשעה 4" = 16:00)
+function to24(h, part) {
+  if (!Number.isFinite(h) || h < 0 || h > 23) return NaN;
+  if (!part) return h >= 1 && h <= 6 ? h + 12 : h;
+  if (part === 'בבוקר') return h;
+  if (part === 'בצהריים') return h < 6 ? h + 12 : h;
+  if (part === 'בלילה') return h >= 6 && h < 12 ? h + 12 : h;
+  return h < 12 ? h + 12 : h; // אחר הצהריים / בערב
+}
+
+// מחזיר { hh, mm, phrase, spans } לשעה ביום, או { at: Date, phrase, spans } ל"בעוד שעה"
+export function extractTime(rawText, now = new Date()) {
+  const text = normalize(rawText);
+  const hit = (r, rest) => ({ phrase: r.text.trim(), spans: [{ index: r.index, length: r.length }], ...rest });
+  let r;
+
+  // בעוד שעה / בעוד חצי שעה / בעוד 3 שעות / בעוד 20 דקות
+  r = find(text, `ב?עוד\\s+(?:(?<fixed>חצי שעה|רבע שעה|שעתיים|שעה)|${NUM('n')}\\s+(?<unit>שעות|דקות))${E}`);
+  if (r) {
+    let minutes;
+    if (r.g.fixed) minutes = { 'חצי שעה': 30, 'רבע שעה': 15, 'שעתיים': 120, 'שעה': 60 }[r.g.fixed];
+    else minutes = parseNum(r.g.n) * (r.g.unit === 'שעות' ? 60 : 1);
+    if (Number.isFinite(minutes)) return hit(r, { at: new Date(now.getTime() + minutes * 60000) });
+  }
+
+  // 16:30 / בשעה 16:30 / ב-8:15 בבוקר
+  r = find(text, `(?:בשעה\\s+|ב-?\\s*)?(?<h>\\d{1,2}):(?<m>\\d{2})(?!\\d)(?:\\s+(?<part>${DAYPART})${E})?`);
+  if (r) {
+    const hh = to24(parseInt(r.g.h, 10), r.g.part);
+    const mm = parseInt(r.g.m, 10);
+    if (Number.isFinite(hh) && mm <= 59) return hit(r, { hh, mm });
+  }
+
+  // בשעה 4 / בשעה ארבע וחצי / בשעה 8 בבוקר
+  r = find(text, `בשעה\\s+${NUM('h')}${E}(?:\\s+(?<frac>וחצי|ורבע)${E})?(?:\\s+(?<part>${DAYPART})${E})?`)
+    // ב-5 בערב / בארבע וחצי / בשבע בבוקר
+    || find(text, `ב-?\\s*${NUM('h')}${E}\\s+(?<frac>וחצי|ורבע)${E}(?:\\s+(?<part>${DAYPART})${E})?`)
+    || find(text, `ב-?\\s*${NUM('h')}${E}\\s+(?<part>${DAYPART})${E}`);
+  // "בשני בבוקר" הוא יום שני, לא השעה שתיים
+  if (r && !['ראשון', 'שני'].includes(r.g.h)) {
+    const hh = to24(parseNum(r.g.h), r.g.part);
+    const mm = r.g.frac === 'וחצי' ? 30 : r.g.frac === 'ורבע' ? 15 : 0;
+    if (Number.isFinite(hh)) return hit(r, { hh, mm });
+  }
+
+  return null;
+}
+
 // ---------- ניקוי וכותרת ----------
 function stripSpans(text, spans) {
   let out = text;
@@ -324,6 +375,8 @@ export function parseUtterance(raw, now = new Date()) {
     topicReason: topicRes ? topicRes.reason : '',
     dueDate: dateRes ? dateRes.iso : '',
     datePhrase: dateRes ? dateRes.phrase : '',
+    remindAt: '',
+    timePhrase: '',
     title: '',
     details: '',
     nextStep: '',
@@ -338,7 +391,23 @@ export function parseUtterance(raw, now = new Date()) {
     return result;
   }
 
-  let body = clean(dateRes ? stripSpans(text, dateRes.spans) : text);
+  // שעה שנאמרה הופכת לתזכורת: בתאריך שזוהה, ואם לא נאמר תאריך – בפעם הקרובה שהשעה הזו מגיעה
+  const timeRes = extractTime(text, now);
+  if (timeRes) {
+    if (timeRes.at) {
+      result.remindAt = toRemind(timeRes.at, timeRes.at.getHours(), timeRes.at.getMinutes());
+    } else {
+      let day = dateRes ? fromISO(dateRes.iso) : startOfDay(now);
+      if (!dateRes && new Date(day.getFullYear(), day.getMonth(), day.getDate(), timeRes.hh, timeRes.mm) <= now) {
+        day = addDays(day, 1);
+      }
+      result.remindAt = toRemind(day, timeRes.hh, timeRes.mm);
+    }
+    result.timePhrase = timeRes.phrase;
+  }
+
+  const spans = [...(dateRes ? dateRes.spans : []), ...(timeRes ? timeRes.spans : [])];
+  let body = clean(spans.length ? stripSpans(text, spans) : text);
   body = body.replace(LEAD_FILLER, '').replace(/^שצריך\s/, 'צריך ');
 
   const ns = /(?:^|\s)ו?הצעד הבא(?:\s+(?:הוא|זה|יהיה))?\s*[:,-]?\s+(.+)$/.exec(body);

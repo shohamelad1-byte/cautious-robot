@@ -69,6 +69,7 @@ export function blankItem(topic = '') {
     details: '',
     nextStep: '',
     dueDate: '',
+    remindAt: '', // תזכורת: YYYY-MM-DDTHH:MM, או ריק
     status: 'new',
     extra: {},
     createdAt: now,
@@ -90,6 +91,7 @@ export function sanitizeItem(raw) {
     if (typeof v === 'string' && v) extra[f.key] = v;
   }
   const due = str(raw.dueDate);
+  const remind = str(raw.remindAt).slice(0, 16);
   return {
     id: str(raw.id) || newId(),
     topic: raw.topic,
@@ -97,6 +99,7 @@ export function sanitizeItem(raw) {
     details: str(raw.details),
     nextStep: str(raw.nextStep),
     dueDate: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : '',
+    remindAt: raw.topic !== 'contacts' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(remind) ? remind : '',
     status: STATUSES.some((s) => s.id === raw.status) ? raw.status : 'new',
     extra,
     createdAt: num(raw.createdAt, now),

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUtterance, extractDate, suggestTopic, parseNum, formatPhone } from '../js/parse.js';
+import { parseUtterance, extractDate, extractTime, suggestTopic, parseNum, formatPhone } from '../js/parse.js';
 
 // יום חמישי, 3 בדצמבר 2026
 const NOW = new Date(2026, 11, 3, 10, 0);
@@ -141,6 +141,57 @@ test('איש קשר', () => {
 test('טלפון', () => {
   assert.equal(formatPhone('+972 50 123 4567'), '050-1234567');
   assert.equal(formatPhone('03-6123456'), '03-6123456');
+});
+
+const time = (t) => {
+  const r = extractTime(t, NOW);
+  return r && !r.at ? `${String(r.hh).padStart(2, '0')}:${String(r.mm).padStart(2, '0')}` : null;
+};
+
+test('שעה', () => {
+  assert.equal(time('השיעור בשעה 16:30'), '16:30');
+  assert.equal(time('פגישה ב-8:15 בבוקר'), '08:15');
+  assert.equal(time('להתקשר בשעה 4'), '16:00'); // בלי ציון חלק היום: אחר הצהריים
+  assert.equal(time('בשעה ארבע וחצי'), '16:30');
+  assert.equal(time('בשעה 8 בבוקר'), '08:00');
+  assert.equal(time('בשבע בערב'), '19:00');
+  assert.equal(time('בחמש וחצי'), '17:30');
+  assert.equal(time('ב-9 בבוקר'), '09:00');
+  assert.equal(time('בשעה אחת עשרה'), '11:00');
+  assert.equal(time('ב-12:00'), '12:00');
+  assert.equal(time('בשני בבוקר יש טיפול'), null); // יום שני, לא שעה
+  assert.equal(time('ב-15 בינואר'), null);
+  assert.equal(time('לדבר עם המחנכת'), null);
+  assert.equal(time('25:00'), null);
+});
+
+test('תזכורת מתוך משפט', () => {
+  let r = parseUtterance('לקבוע תור לרופא שיניים ביום שלישי בשעה 16:30', NOW);
+  assert.equal(r.dueDate, '2026-12-08');
+  assert.equal(r.remindAt, '2026-12-08T16:30');
+  assert.equal(r.title, 'לקבוע תור לרופא שיניים');
+  assert.equal(r.timePhrase, 'בשעה 16:30');
+
+  r = parseUtterance('תזכיר לי מחר בשמונה בבוקר לקחת את הטופס לבית הספר', NOW);
+  assert.equal(r.remindAt, '2026-12-04T08:00');
+  assert.equal(r.title, 'לקחת את הטופס לבית הספר');
+
+  // שעה בלי תאריך: היום אם עוד לא עברה (עכשיו 10:00), אחרת מחר
+  r = parseUtterance('להתקשר לקלינאית בשעה 4', NOW);
+  assert.equal(r.remindAt, '2026-12-03T16:00');
+  assert.equal(r.dueDate, '');
+  r = parseUtterance('להתקשר לקלינאית בשעה 9 בבוקר', NOW);
+  assert.equal(r.remindAt, '2026-12-04T09:00');
+
+  r = parseUtterance('בעוד שעה להתקשר למרפאה', NOW);
+  assert.equal(r.remindAt, '2026-12-03T11:00');
+  assert.equal(r.title, 'להתקשר למרפאה');
+  r = parseUtterance('בעוד 20 דקות לצאת לחוג', NOW);
+  assert.equal(r.remindAt, '2026-12-03T10:20');
+
+  // בלי שעה אין תזכורת
+  r = parseUtterance('לקבוע תור לרופא שיניים ביום שלישי', NOW);
+  assert.equal(r.remindAt, '');
 });
 
 test('קלט ריק', () => {

@@ -1,7 +1,7 @@
 // Service worker: שומר את קובצי האפליקציה במכשיר כדי שתעבוד גם בלי חיבור.
 // הוא מטפל רק בקבצים של האתר עצמו, ולא נוגע בנתונים של המשתמש.
 
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.1.0';
 const CACHE = `amichai-${VERSION}`;
 const ASSETS = [
   './',

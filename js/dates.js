@@ -62,3 +62,25 @@ export function formatDateTime(ts) {
 export function daysSince(ts, now = Date.now()) {
   return Math.floor((now - ts) / 86400000);
 }
+
+// ---------- תזכורת: תאריך ושעה מקומיים, בפורמט YYYY-MM-DDTHH:MM ----------
+export function toRemind(date, hh, mm) {
+  return `${toISO(date)}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function remindToDate(s) {
+  const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+  const [hh, mm] = s.slice(11, 16).split(':').map(Number);
+  return new Date(y, m - 1, d, hh, mm);
+}
+
+export function remindIsDue(s, now = new Date()) {
+  return !!s && remindToDate(s) <= now;
+}
+
+export function describeRemind(s, now = new Date()) {
+  const iso = s.slice(0, 10);
+  const n = daysFromToday(iso, now);
+  const day = n === 0 ? 'היום' : n === 1 ? 'מחר' : n === -1 ? 'אתמול' : formatDate(iso);
+  return `${day} ${s.slice(11, 16)}`;
+}

@@ -6,11 +6,12 @@ import {
 import {
   toISO, addDays, startOfDay, todayISO, daysFromToday, describeDue,
   formatDate, formatDateTime, daysSince,
+  toRemind, remindToDate, remindIsDue, describeRemind,
 } from './dates.js';
 import { parseUtterance, formatPhone } from './parse.js';
 import { speechSupported, startDictation, errorMessage } from './speech.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const HOME_LIMIT = 6;
 
 const state = {
@@ -114,6 +115,8 @@ async function closeItem(id) {
 }
 
 async function reopenItem(id) {
+  const item = getItem(id);
+  if (item && remindIsDue(item.remindAt)) item.remindAt = ''; // תזכורת ישנה לא קופצת מחדש
   await setStatus(id, 'progress');
   render();
   toast('הפריט נפתח מחדש');
@@ -127,14 +130,52 @@ function stale(item) {
   return isOpen(item) && daysSince(item.updatedAt) >= STALE_DAYS;
 }
 
+// תזכורת שהגיע זמנה, בפריט שעוד פתוח
+function reminding(item) {
+  return isOpen(item) && remindIsDue(item.remindAt);
+}
+
+// פריט בלי תאריך יעד אבל עם תזכורת ממוין לפי יום התזכורת
+function sortDate(item) {
+  return item.dueDate || (item.remindAt ? item.remindAt.slice(0, 10) : '');
+}
+
 function byDue(a, b) {
-  if (a.dueDate && b.dueDate) {
-    if (a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
+  const da = sortDate(a);
+  const db = sortDate(b);
+  if (da && db) {
+    if (da !== db) return da < db ? -1 : 1;
     return a.createdAt - b.createdAt;
   }
-  if (a.dueDate) return -1;
-  if (b.dueDate) return 1;
+  if (da) return -1;
+  if (db) return 1;
   return b.createdAt - a.createdAt;
+}
+
+// תזכורות שהגיע זמנן קודם, ואחריהן לפי תאריך יעד
+function byUrgency(a, b) {
+  return (reminding(b) - reminding(a)) || byDue(a, b);
+}
+
+async function dismissReminder(item) {
+  item.remindAt = '';
+  await saveItem(item);
+  render();
+  toast('התזכורת הוסרה');
+}
+
+async function snoozeReminder(item, when) {
+  const now = new Date();
+  if (when === 'hour') {
+    const at = new Date(now.getTime() + 3600000);
+    item.remindAt = toRemind(at, at.getHours(), at.getMinutes());
+  } else {
+    const old = remindToDate(item.remindAt);
+    item.remindAt = toRemind(addDays(startOfDay(now), 1), old.getHours(), old.getMinutes());
+  }
+  await saveItem(item);
+  render();
+  toast(`תזכורת חדשה: ${describeRemind(item.remindAt)}`);
 }
 
 function matches(item, query) {
@@ -148,7 +189,7 @@ function matches(item, query) {
 }
 
 function updateBadge() {
-  const n = state.items.filter(overdue).length;
+  const n = state.items.filter((i) => overdue(i) || reminding(i)).length;
   const badge = document.getElementById('review-badge');
   badge.hidden = n === 0;
   badge.textContent = String(n);
@@ -214,11 +255,26 @@ function extraSummary(item) {
   return parts.join(' · ');
 }
 
+function remindTag(item) {
+  if (!item.remindAt || item.status === 'done') return null;
+  const due = remindIsDue(item.remindAt);
+  return h('span', { class: `tag remind${due ? ' due' : ''}` }, `🔔 ${due ? 'תזכורת: ' : ''}${describeRemind(item.remindAt)}`);
+}
+
 function itemRow(item, { showTopic = false, actions = null } = {}) {
   const done = item.status === 'done';
   const topic = topicById(item.topic);
   const extra = extraSummary(item);
-  const row = h('div', { class: `item${overdue(item) ? ' overdue' : ''}${done ? ' done' : ''}${actions ? ' with-actions' : ''}` },
+  const ringing = reminding(item);
+  // תזכורת שהגיע זמנה מקבלת כפתורים משלה, אלא אם המסך ביקש כפתורים אחרים
+  if (ringing && !actions) {
+    actions = [
+      h('button', { type: 'button', class: 'mini-btn', onclick: () => dismissReminder(item) }, 'ראיתי'),
+      h('button', { type: 'button', class: 'mini-btn', onclick: () => snoozeReminder(item, 'hour') }, 'בעוד שעה'),
+      h('button', { type: 'button', class: 'mini-btn', onclick: () => snoozeReminder(item, 'tomorrow') }, 'מחר'),
+    ];
+  }
+  const row = h('div', { class: `item${overdue(item) ? ' overdue' : ''}${ringing ? ' ringing' : ''}${done ? ' done' : ''}${actions ? ' with-actions' : ''}` },
     h('button', {
       type: 'button',
       class: 'check',
@@ -231,6 +287,7 @@ function itemRow(item, { showTopic = false, actions = null } = {}) {
         showTopic && topic ? h('span', { class: 'tag' }, `${topic.icon} ${topic.name}`) : null,
         statusTag(item),
         dueLabel(item),
+        remindTag(item),
       ),
       item.nextStep ? h('div', { class: 'item-next' }, h('b', null, 'הצעד הבא: '), item.nextStep) : null,
       extra ? h('div', { class: 'item-extra' }, extra) : null,
@@ -308,13 +365,15 @@ function renderHome() {
       return;
     }
 
-    const open = state.items.filter(isOpen).sort(byDue);
+    const open = state.items.filter(isOpen).sort(byUrgency);
     const late = open.filter(overdue).length;
+    const ringing = open.filter(reminding).length;
     const shown = state.homeExpanded ? open : open.slice(0, HOME_LIMIT);
     const openSection = [
       h('h2', { class: 'section-title' }, 'מה פתוח עכשיו',
         h('span', { class: 'count' }, open.length),
         late ? h('span', { class: 'count alert' }, `${late} באיחור`) : null,
+        ringing ? h('span', { class: 'count remind' }, `🔔 ${ringing}`) : null,
       ),
     ];
     if (!open.length) {
@@ -515,6 +574,38 @@ function renderForm() {
     ),
   );
 
+  const quickRemind = (label, value) => h('button', {
+    type: 'button',
+    class: 'chip',
+    onclick: () => { d.remindAt = value; renderForm(); },
+  }, label);
+  const inHour = new Date(Date.now() + 3600000);
+  const fromVoice = f.voice && f.voice.timePhrase && f.voice.remindAt === d.remindAt;
+  const remindHint = h('div', { class: `hint${fromVoice ? ' detected' : ''}`, id: 'remind-hint' },
+    fromVoice ? `זוהה מתוך "${f.voice.timePhrase}" – ${describeRemind(d.remindAt)}` : d.remindAt ? describeRemind(d.remindAt) : 'בלי תזכורת');
+  const remindField = h('div', { class: 'field' },
+    h('label', { for: 'f-remind' }, 'תזכורת – תאריך ושעה'),
+    h('input', {
+      id: 'f-remind',
+      type: 'datetime-local',
+      value: d.remindAt,
+      // מעדכנים את הטקסט במקום, בלי לצייר את הטופס מחדש, כדי לא לסגור את בורר התאריך של הטלפון
+      oninput: (e) => {
+        d.remindAt = e.target.value.slice(0, 16);
+        remindHint.className = 'hint';
+        remindHint.textContent = d.remindAt ? describeRemind(d.remindAt) : 'בלי תזכורת';
+      },
+    }),
+    remindHint,
+    h('div', { class: 'quick-row' },
+      quickRemind('בעוד שעה', toRemind(inHour, inHour.getHours(), inHour.getMinutes())),
+      quickRemind('מחר ב־9:00', toRemind(addDays(today, 1), 9, 0)),
+      d.dueDate ? quickRemind('בתאריך היעד ב־9:00', `${d.dueDate}T09:00`) : null,
+      d.remindAt ? quickRemind('בלי תזכורת', '') : null,
+    ),
+    h('div', { class: 'hint' }, 'התזכורת מופיעה בראש המסך כשהאפליקציה פתוחה. היא לא קופצת כשהאפליקציה סגורה.'),
+  );
+
   const statusField = h('div', { class: 'field' },
     h('div', { class: 'label', id: 'status-label' }, 'סטטוס'),
     h('div', { class: 'choice-grid', role: 'group', 'aria-labelledby': 'status-label' },
@@ -538,6 +629,7 @@ function renderForm() {
       textField('details', 'פירוט', { multiline: true }),
       textField('nextStep', 'הצעד הבא', { placeholder: 'מה הדבר הבא שצריך לעשות?' }),
       dueField,
+      remindField,
       statusField,
     );
     if (extras.length) {
@@ -587,6 +679,7 @@ async function submitForm() {
     if (!d.extra.name && !d.extra.role) f.errors.name = 'צריך שם או תפקיד';
     d.title = d.extra.name || d.extra.role || '';
     d.dueDate = '';
+    d.remindAt = '';
     d.nextStep = '';
     d.status = 'new';
   } else if (!d.title) {
@@ -645,6 +738,7 @@ function renderNew(topicId) {
     item.details = voice.details;
     item.nextStep = voice.nextStep;
     item.dueDate = voice.dueDate;
+    item.remindAt = voice.remindAt || '';
     item.extra = { ...voice.extra };
     state.voiceDraft = null;
     openForm({ item, isNew: true, voice });
@@ -665,6 +759,7 @@ function renderEdit(id) {
 // ---------- סקירה שבועית ----------
 function renderReview() {
   const open = state.items.filter(isOpen);
+  const ringing = open.filter(reminding).sort((a, b) => (a.remindAt < b.remindAt ? -1 : 1));
   const late = open.filter(overdue).sort(byDue);
   const old = open.filter((i) => stale(i) && !overdue(i)).sort((a, b) => a.updatedAt - b.updatedAt);
   const weekAgo = Date.now() - 7 * 86400000;
@@ -695,7 +790,12 @@ function renderReview() {
       h('div', { class: 'stat good' }, h('b', null, closedThisWeek), h('span', null, 'נסגרו השבוע')),
     ),
 
-    !late.length && !old.length
+    ringing.length ? [
+      h('h2', { class: 'section-title' }, 'תזכורות שהגיע זמנן', h('span', { class: 'count remind' }, ringing.length)),
+      h('div', { class: 'list', id: 'reminder-list' }, ringing.map((i) => itemRow(i, { showTopic: true }))),
+    ] : null,
+
+    !late.length && !old.length && !ringing.length
       ? h('div', { class: 'panel good', id: 'all-good' },
         h('strong', null, 'הכול במעקב'),
         open.length ? 'אין פריטים באיחור ואין פריטים שנשכחו.' : 'אין כרגע פריטים פתוחים.')
@@ -1034,8 +1134,26 @@ window.addEventListener('hashchange', () => {
 
 // כשחוזרים לאפליקציה למחרת, התאריכים והאיחורים מתעדכנים
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !state.form && !overlayRoot.firstChild) render();
+  if (document.visibilityState !== 'visible') return;
+  if (!state.form && !overlayRoot.firstChild) render();
+  checkReminders();
 });
+
+// בזמן שהאפליקציה פתוחה: בודקים כל חצי דקה אם הגיע זמנה של תזכורת
+let knownRinging = null;
+
+function checkReminders() {
+  const now = new Set(state.items.filter(reminding).map((i) => i.id));
+  const fresh = knownRinging ? [...now].filter((id) => !knownRinging.has(id)) : [];
+  knownRinging = now;
+  updateBadge();
+  if (!fresh.length) return;
+  const item = getItem(fresh[0]);
+  toast(`🔔 תזכורת: ${item.title}${fresh.length > 1 ? ` (ועוד ${fresh.length - 1})` : ''}`);
+  if (!state.form && !overlayRoot.firstChild) render();
+}
+
+setInterval(checkReminders, 30000);
 
 document.getElementById('mic-btn').addEventListener('click', openCapture);
 
@@ -1049,6 +1167,7 @@ async function init() {
     return;
   }
   render();
+  checkReminders();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => { /* האפליקציה עובדת גם בלי */ });
   }

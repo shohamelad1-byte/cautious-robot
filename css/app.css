@@ -343,6 +343,25 @@ a {
   color: var(--ok);
 }
 
+.tag.remind {
+  background: #eef0f4;
+}
+
+.tag.remind.due,
+.section-title .count.remind {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.item.ringing {
+  border-right-color: #e0a100;
+  background: #fffbee;
+}
+
+.item.overdue.ringing {
+  border-right-color: var(--danger);
+}
+
 .due {
   font-weight: 700;
   color: #3b4352;
@@ -372,6 +391,7 @@ a {
 }
 
 .item.with-actions .item-actions {
+  flex-wrap: wrap;
   flex-basis: 100%;
   margin-right: 58px;
   padding-right: 0;
@@ -596,6 +616,7 @@ a {
 .field input[type="text"],
 .field input[type="tel"],
 .field input[type="date"],
+.field input[type="datetime-local"],
 .field textarea {
   width: 100%;
   min-height: 52px;
@@ -613,12 +634,14 @@ a {
   text-align: right;
 }
 
-.field input[type="date"] {
+.field input[type="date"],
+.field input[type="datetime-local"] {
   display: block;
   text-align: right;
 }
 
-.field input[type="date"]::-webkit-date-and-time-value {
+.field input[type="date"]::-webkit-date-and-time-value,
+.field input[type="datetime-local"]::-webkit-date-and-time-value {
   text-align: right;
 }
 
